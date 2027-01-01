@@ -33,3 +33,27 @@ near(N.flashAt(5, 0.06, 0.16), 1, 1e-9, "flash is gone")
 local a, b, c = N.kickAt(N.kickLength, 1)
 assert(math.abs(a) < 0.01 and math.abs(b) < 0.01 and math.abs(c) < 0.01, "kick does not stop softly")
 print("all good")
+
+-- the camera: aim and zoom come back, also when the game changes the zoom in the middle of a kick
+do
+	local CF = {} CF.__index = { Inverse = function(a) return setmetatable({ v = -a.v }, CF) end, FuzzyEq = function(a, b, e) return math.abs(a.v - b.v) <= e end }
+	CF.__mul = function(a, b) return setmetatable({ v = a.v + b.v }, CF) end
+	CFrame = { fromEulerAnglesYXZ = function(x, y) return setmetatable({ v = x + y }, CF) end }
+	Enum = { RenderPriority = { Camera = { Value = 200 } } }
+	local camera = { CFrame = setmetatable({ v = 10 }, CF), FieldOfView = 70 } workspace = { CurrentCamera = camera }
+	local steps = {}
+	function RunService:BindToRenderStep(name, at, f) steps[name] = { at, f } end
+	function RunService:UnbindFromRenderStep(name) steps[name] = nil end
+	local moved = 0
+	local function picture()
+		local now = {} for _, s in steps do table.insert(now, s) end
+		table.sort(now, function(a, b) return a[1] < b[1] end)
+		for _, s in now do s[2](1 / 60) moved = math.max(moved, math.abs(camera.CFrame.v - 10)) end
+	end
+	Feel.kick(1) for i = 1, 20 do picture() end Feel.kick(1)
+	for i = 1, 90 do if i == 5 then camera.FieldOfView = 90 end picture() end
+	assert(moved > 0.01, "the kick does nothing")
+	near(camera.CFrame.v, 10, 1e-9, "the aim after a kick") near(camera.FieldOfView, 90, 1e-9, "the zoom after a kick")
+	assert(next(steps) == nil, "the kick keeps running")
+end
+print("camera good")

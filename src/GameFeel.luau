@@ -113,24 +113,28 @@ end
 -- Runs the spring only while it moves, so 100 quiet buttons cost nothing.
 local function drive(spring, apply)
 	local connection
+	local function stop()
+		if connection then connection:Disconnect() connection = nil end
+	end
 	return function()
 		if connection then return end
 		connection = RunService.RenderStepped:Connect(function(dt)
 			apply(Numbers.step(spring, dt))
 			if Numbers.resting(spring) then
 				apply(spring.goal)
-				connection:Disconnect()
-				connection = nil
+				stop()
 			end
 		end)
-	end
+	end, stop
 end
 
-function Feel.button(button)
+-- Shrinking a button also shrinks the part you can click. If your players miss clicks at the edge,
+-- make the button itself see-through and pass the picture inside it: Feel.button(button, picture)
+function Feel.button(button, picture)
 	local n = Numbers.button
-	local scale = scaleOf(button)
+	local scale = scaleOf(picture or button)
 	local spring = Numbers.spring(1, n.speed, n.bounce)
-	local wake = drive(spring, function(v) scale.Scale = v end)
+	local wake, stop = drive(spring, function(v) scale.Scale = v end)
 	local over, down = false, false
 	local function update()
 		spring.goal = if down then n.press elseif over then n.hover else 1
@@ -155,6 +159,7 @@ function Feel.button(button)
 	}
 	return function() -- call this to take the effect off
 		for _, c in connections do c:Disconnect() end
+		stop()
 		scale.Scale = 1
 	end
 end
@@ -203,12 +208,13 @@ function Feel.close(window)
 	tween:Play()
 end
 
+local counting = {} -- the newest Feel.coins of each label. Only that one writes the number
 local function short(n) return tostring(math.floor(n + 0.5)) end
 
 -- o.from, o.to: GuiObjects. o.label: TextLabel that counts from o.before to o.after.
 -- Optional: o.image (a coin picture), o.count, o.size, o.format, o.onCoin, o.onDone
 function Feel.coins(o)
-	local count = math.clamp(o.count or 10, 1, 30)
+	local count = math.clamp(math.floor(o.count or 10), 1, 30)
 	local screen = Instance.new("ScreenGui")
 	screen.Name = "FeelCoins"
 	screen.DisplayOrder = 1000
@@ -245,6 +251,9 @@ function Feel.coins(o)
 	local scale = o.label and scaleOf(o.label)
 	local format = o.format or short
 	local time, landed, shown = 0, 0, o.before or 0
+	local id = {}
+	if o.label then counting[o.label] = id end
+	local function mine() return o.label and counting[o.label] == id end
 	local connection
 	connection = RunService.RenderStepped:Connect(function(dt)
 		time += dt
@@ -264,16 +273,17 @@ function Feel.coins(o)
 				end
 			end
 		end
-		if o.label then
+		if mine() then
 			local goal = (o.before or 0) + ((o.after or 0) - (o.before or 0)) * landed / count
 			shown += (goal - shown) * (1 - math.exp(-22 * dt))
 			o.label.Text = format(shown)
 			scale.Scale = Numbers.step(punch, dt)
 		end
-		if landed == count and Numbers.resting(punch) then
-			if o.label then
+		if landed == count and (not mine() or Numbers.resting(punch)) then
+			if mine() then
 				o.label.Text = format(o.after or 0)
 				scale.Scale = 1
+				counting[o.label] = nil
 			end
 			connection:Disconnect()
 			screen:Destroy()
@@ -308,36 +318,56 @@ function Feel.flash(model, options)
 	end)
 end
 
-local kicks, lastZoom, bound = {}, 0, false
+local kicks, bound = {}, false
+local lastTurn, lastCFrame, lastZoom, lastView = nil, nil, 0, nil
+
+-- Roblox aims the next picture from where the camera looks now. So we take our own shake
+-- away first, or every kick would leave the aim a little bit off.
+local function undoKick()
+	local camera = workspace.CurrentCamera
+	if lastTurn and camera.CFrame:FuzzyEq(lastCFrame, 1e-3) then camera.CFrame *= lastTurn:Inverse() end
+	-- If your own code changed the zoom in the meantime, that one counts.
+	if lastView and math.abs(camera.FieldOfView - lastView) < 1e-3 then camera.FieldOfView -= lastZoom end
+	lastTurn, lastView, lastZoom = nil, nil, 0
+end
+
+local function applyKicks(dt: number)
+	local camera = workspace.CurrentCamera
+	local up, side, zoom = 0, 0, 0
+	for i = #kicks, 1, -1 do
+		local k = kicks[i]
+		k.time += dt
+		if k.time > Numbers.kickLength then
+			table.remove(kicks, i)
+		else
+			local a, b, c = Numbers.kickAt(k.time, k.strength)
+			up += a
+			side += b
+			zoom += c
+		end
+	end
+	if #kicks == 0 then
+		bound = false
+		RunService:UnbindFromRenderStep("FeelUndo")
+		RunService:UnbindFromRenderStep("FeelKick")
+		return
+	end
+	lastTurn = CFrame.fromEulerAnglesYXZ(math.rad(up), math.rad(side), 0)
+	camera.CFrame *= lastTurn
+	lastCFrame = camera.CFrame
+	local before = camera.FieldOfView
+	camera.FieldOfView = before + zoom
+	lastView = camera.FieldOfView
+	lastZoom = lastView - before
+end
+
 function Feel.kick(strength: number?)
 	table.insert(kicks, { time = 0, strength = math.clamp(strength or 0.5, 0, 2) })
 	if #kicks > 4 then table.remove(kicks, 1) end -- many hits at once must not make people sick
 	if bound then return end
 	bound = true
-	RunService:BindToRenderStep("FeelKick", Enum.RenderPriority.Camera.Value + 1, function(dt)
-		local camera = workspace.CurrentCamera
-		local up, side, zoom = 0, 0, 0
-		for i = #kicks, 1, -1 do
-			local k = kicks[i]
-			k.time += dt
-			if k.time > Numbers.kickLength then
-				table.remove(kicks, i)
-			else
-				local a, b, c = Numbers.kickAt(k.time, k.strength)
-				up += a
-				side += b
-				zoom += c
-			end
-		end
-		camera.CFrame *= CFrame.fromEulerAnglesYXZ(math.rad(up), math.rad(side), 0)
-		camera.FieldOfView += zoom - lastZoom -- give back what we took last frame
-		lastZoom = zoom
-		if #kicks == 0 then
-			camera.FieldOfView -= lastZoom
-			lastZoom, bound = 0, false
-			RunService:UnbindFromRenderStep("FeelKick")
-		end
-	end)
+	RunService:BindToRenderStep("FeelUndo", Enum.RenderPriority.Camera.Value - 1, undoKick)
+	RunService:BindToRenderStep("FeelKick", Enum.RenderPriority.Camera.Value + 1, applyKicks)
 end
 
 return Feel
